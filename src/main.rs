@@ -23,6 +23,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -248,8 +249,15 @@ fn tcp_probe(host: &str, port: u16) -> (bool, Vec<SocketAddr>, String) {
     (false, addrs, detail.join(" | "))
 }
 
+/// 创建不弹出控制台窗口的子进程命令（CREATE_NO_WINDOW），避免 GUI 修复时闪烁黑框
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
 fn curl_https(url: &str) -> Option<String> {
-    let out = Command::new("curl.exe")
+    let out = hidden_command("curl.exe")
         .args(["--noproxy", "*", "-sS", "-I", "-L", "-o", "NUL", "-w", "%{http_code} %{speed_download}"])
         .args(["--connect-timeout", "5", "--max-time", "12", url])
         .output()
@@ -700,7 +708,7 @@ fn parse_hosts(text: &str) -> Vec<(String, String)> {
 fn probe_resolve(host: &str, ip: &str) -> Option<(u32, f64)> {
     let resolve = format!("{host}:443:{ip}");
     let url = format!("https://{host}/");
-    let out = Command::new("curl.exe")
+    let out = hidden_command("curl.exe")
         .args([
             "--noproxy", "*", "-sS", "-I", "-L", "-o", "NUL",
             "-w", "%{http_code} %{time_total}",
@@ -757,7 +765,7 @@ fn doh_a(host: &str) -> Vec<String> {
         format!("https://cloudflare-dns.com/dns-query?name={host}&type=A"),
     ];
     for url in &urls {
-        let out = match Command::new("curl.exe")
+        let out = match hidden_command("curl.exe")
             .args(["--noproxy", "*", "-sS", "--max-time", "6", url])
             .output()
         {
@@ -793,7 +801,7 @@ fn candidate_ips(host: &str) -> Vec<String> {
         h if h.ends_with(".githubusercontent.com") => FASTLY_133,
         "api.github.com" => &["20.205.243.168", "140.82.112.5", "140.82.113.5", "140.82.114.5", "20.27.177.116", "20.6.7.10"],
         "codeload.github.com" => &["20.205.243.165", "20.247.166.65", "20.6.7.16", "140.82.112.9", "140.82.113.9"],
-        "uploads.github.com" => &["20.205.243.161", "140.82.112.6", "140.82.113.6"],
+        "uploads.github.com" => &["20.205.243.161"],
         _ => GH_FALLBACK,
     };
     for ip in fallback {
@@ -810,7 +818,7 @@ fn target_count(host: &str) -> usize {
 }
 
 fn flush_dns() {
-    let _ = Command::new("ipconfig").args(["/flushdns"]).status();
+    let _ = hidden_command("ipconfig").args(["/flushdns"]).status();
 }
 
 /// hosts 备份候选路径：优先用户目录（System32\drivers\etc 通常禁止普通用户新建文件）
