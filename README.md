@@ -1,5 +1,9 @@
 # strata-cn-source
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?logo=windows&logoColor=white)](README.md#下载与运行要求)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](#请作者喝杯咖啡)
+
 不开代理，让 **Strata** 的模型下载走国内镜像，并顺手修复 **GitHub 直连** 与 **HuggingFace 镜像**的 Windows 小工具。
 
 纯 Rust + Win32 FFI 实现，**零外部 crate**，单个源码目录即可编译，单文件 exe 可直接拷到其他 Windows 电脑使用。
@@ -85,6 +89,18 @@ target\release\strata-cn-source.exe
 2. **Strata 国内模型源**：自动发现 Strata 安装目录下的 `data/nemochonk-sources.json` 与 `download-source.json`，为 `ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF` 补充 ModelScope 下载源，并将 `download_source` 设为 `modelscope`。
 3. **GitHub 直连 hosts**：通过阿里 / Cloudflare DoH 获取 `github.com` 相关域名的 A 记录，用 `curl --noproxy '*' --resolve` 实测 TCP/TLS/HTTP 可用性，仅剔除失效条目、补齐缺口（增量修复），写入 `# GitHub Hosts Start/End` 标记块并执行 `ipconfig /flushdns`。
 4. **备份与撤销**：修改前先备份 hosts 与 Strata 配置文件，备份位于 `%LOCALAPPDATA%\strata-cn-source\`，`--undo` 可完整恢复。
+
+## ☕ 请作者喝杯咖啡
+
+如果这个工具帮你省下了折腾代理和模型下载的时间，欢迎请作者喝杯咖啡 ☕
+
+<p align="center">
+  <img src="src/donate.png" width="220" alt="微信收款码 — 请作者喝杯咖啡">
+</p>
+
+<p align="center">微信扫码 · 金额随意 · 完全自愿，不打赏也可正常使用全部功能</p>
+
+> 本工具永久免费开源，收款码仅用于自愿打赏，绝非付费软件或功能解锁门槛。
 
 ## 许可
 
