@@ -296,6 +296,28 @@ fn show_network() {
     out!("  系统代理 ProxyEnable={sys_proxy}（当前进程 HTTPS_PROXY={}）", if ie_proxy.is_empty() { "无" } else { &ie_proxy });
 }
 
+/// GitHub 专项诊断（不测 HuggingFace / 国内模型源，避免与「只修 GitHub」无关耗时）
+fn show_github_network() {
+    out!("=== 1. GitHub 网络诊断（全部禁用代理）===");
+    for host in GH_REQUIRED {
+        let (ok, addrs, detail) = tcp_probe(host, 443);
+        let ips: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
+        out!(
+            "  {:<22} TCP443={:<4} DNS=[{}]  {}",
+            host,
+            if ok { "OK" } else { "FAIL" },
+            ips.join(", "),
+            if ok { String::new() } else { detail }
+        );
+    }
+    if let Some(r) = curl_https("https://github.com") {
+        out!("  github.com HTTPS HEAD/GET -> {r}");
+    }
+    let ie_proxy = env::var("HTTPS_PROXY").unwrap_or_default();
+    let sys_proxy = proxy_enabled().map(|v| v.to_string()).unwrap_or_else(|| "未设置".into());
+    out!("  系统代理 ProxyEnable={sys_proxy}（当前进程 HTTPS_PROXY={}）", if ie_proxy.is_empty() { "无" } else { &ie_proxy });
+}
+
 /// HuggingFace 专项诊断（不测 GitHub，避免与「只修 HuggingFace」无关耗时）
 fn show_hf_network() {
     out!("=== 1. HuggingFace 网络诊断（全部禁用代理）===");
@@ -1102,7 +1124,11 @@ pub fn run_task(mode: Mode, extra: &[PathBuf]) {
         return;
     }
 
-    show_network();
+    if github_only {
+        show_github_network();
+    } else {
+        show_network();
+    }
 
     if !github_only {
         out!("\n=== 2. 发现 Strata 安装 ===");
