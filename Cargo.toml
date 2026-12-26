@@ -1,0 +1,11 @@
+[package]
+name = "strata-cn-source"
+version = "1.0.0"
+edition = "2021"
+description = "Configure Strata model downloads to use mainland China mirrors without a proxy"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+strip = true
