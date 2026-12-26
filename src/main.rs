@@ -17,7 +17,7 @@
 mod donate;
 mod gui;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -672,23 +672,26 @@ const ASSETS_ALL: &[&str] = &[
     "185.199.110.154",
     "185.199.111.154",
 ];
-/// 当 DoH 不可用时用于兜底探测的 GitHub 官方/现行段 IP
+/// 当 DoH 不可用时用于兜底探测的 GitHub 官方/现行段 IP（多备 IP 便于系统自动切换）
 const GH_FALLBACK: &[&str] = &[
-    "57.155.223.240",
-    "20.247.166.64",
-    "20.27.177.113",
-    "20.6.7.17",
-    "20.200.245.247",
+    // 通用前端：实测可同时服务 github.com / api / raw / codeload（200/301）
     "140.82.112.3",
     "140.82.113.3",
     "140.82.114.3",
-    "140.82.115.3",
     "140.82.116.3",
+    "20.27.177.113",
+    "20.247.166.64",
+    "20.6.7.17",
+    "20.200.245.247",
+    "140.82.115.3",
     "140.82.118.4",
     "20.205.243.166",
     "20.205.243.168",
     "20.205.243.165",
     "20.205.243.161",
+    "57.155.223.240",
+    "20.6.7.10",
+    "20.6.7.16",
 ];
 
 fn hosts_path() -> PathBuf {
@@ -735,7 +738,7 @@ fn probe_resolve(host: &str, ip: &str) -> Option<(u32, f64)> {
             "--noproxy", "*", "-sS", "-I", "-L", "-o", "NUL",
             "-w", "%{http_code} %{time_total}",
             "--resolve", &resolve,
-            "--connect-timeout", "2", "--max-time", "5", &url,
+            "--connect-timeout", "3", "--max-time", "6", &url,
         ])
         .output()
         .ok()?;
@@ -746,17 +749,18 @@ fn probe_resolve(host: &str, ip: &str) -> Option<(u32, f64)> {
     let mut it = s.split_whitespace();
     let code: u32 = it.next()?.parse().ok()?;
     let secs: f64 = it.next()?.parse().ok()?;
-    if (200..500).contains(&code) {
+    // 400 表示 TLS 虽通但被 GitHub 其他服务前端拒绝，不能算可用；raw 等根路径 404 属正常
+    if (200..400).contains(&code) || code == 404 {
         Some((code, secs))
     } else {
         None
     }
 }
 
-/// 最多 8 路并行探测，返回 (ip, host, Option<(http_code, seconds)>)
+/// 最多 12 路并行探测，返回 (ip, host, Option<(http_code, seconds)>)
 fn probe_many(tasks: &[(String, String)]) -> Vec<(String, String, Option<(u32, f64)>)> {
     let mut out = Vec::new();
-    for chunk in tasks.chunks(6) {
+    for chunk in tasks.chunks(12) {
         let (tx, rx) = mpsc::channel();
         let mut handles = Vec::new();
         for (ip, host) in chunk {
@@ -821,8 +825,15 @@ fn candidate_ips(host: &str) -> Vec<String> {
         "github.com" => GH_FALLBACK,
         "github.githubassets.com" => ASSETS_ALL,
         h if h.ends_with(".githubusercontent.com") => FASTLY_133,
-        "api.github.com" => &["20.205.243.168", "140.82.112.5", "140.82.113.5", "140.82.114.5", "20.27.177.116", "20.6.7.10"],
-        "codeload.github.com" => &["20.205.243.165", "20.247.166.65", "20.6.7.16", "140.82.112.9", "140.82.113.9"],
+        "api.github.com" => &[
+            "20.205.243.168", "140.82.112.5", "140.82.113.5", "140.82.114.5",
+            "20.27.177.116", "20.6.7.10",
+            "140.82.112.3", "140.82.116.3", "20.27.177.113", "20.247.166.64", "20.200.245.247",
+        ],
+        "codeload.github.com" => &[
+            "20.247.166.65", "57.155.223.241", "20.6.7.16", "140.82.112.9", "140.82.113.9",
+            "140.82.112.3", "140.82.116.3", "20.27.177.113", "20.247.166.64", "20.200.245.247",
+        ],
         "uploads.github.com" => &["20.205.243.161"],
         _ => GH_FALLBACK,
     };
@@ -836,7 +847,7 @@ fn candidate_ips(host: &str) -> Vec<String> {
 }
 
 fn target_count(host: &str) -> usize {
-    if host == "github.com" { 8 } else { 4 }
+    if host == "github.com" { 12 } else { 6 }
 }
 
 fn flush_dns() {
@@ -960,17 +971,17 @@ fn patch_github(apply: bool, undo: bool) {
         .map(|(ip, host)| (ip.clone(), host.clone()))
         .collect();
     let probed = probe_many(&tasks);
-    let mut ok_ips: HashSet<(String, String)> = HashSet::new();
+    let mut ok_info: HashMap<(String, String), (u32, f64)> = HashMap::new();
     let mut bad: Vec<(String, String)> = Vec::new();
     for (ip, host, res) in &probed {
-        if res.is_some() {
-            ok_ips.insert((ip.clone(), host.clone()));
+        if let Some(r) = res {
+            ok_info.insert((ip.clone(), host.clone()), *r);
         } else {
             bad.push((ip.clone(), host.clone()));
         }
     }
     for dom in GH_REQUIRED {
-        let n = ok_ips.iter().filter(|(_, h)| h == dom).count();
+        let n = ok_info.keys().filter(|(_, h)| h == dom).count();
         out!("  {:<42} 可用 IP={} {}", dom, n, if n == 0 { "[需修复]" } else { "" });
     }
     if !bad.is_empty() {
@@ -978,14 +989,14 @@ fn patch_github(apply: bool, undo: bool) {
             bad.iter().take(6).map(|(ip, h)| format!("{ip} {h}")).collect::<Vec<_>>().join(", "));
     }
     let healthy = bad.is_empty()
-        && GH_REQUIRED.iter().all(|dom| ok_ips.iter().any(|(_, h)| h == dom));
+        && GH_REQUIRED.iter().all(|dom| ok_info.keys().any(|(_, h)| h == dom));
     if healthy {
         out!("  [已是直连可用] hosts 无需修改（{} 条 GitHub 条目全部实测通过）", gh_entries.len());
         return;
     }
 
     // 增量修复：保留已实测可用的条目，只为缺口域名补 IP（避免瞬时抖动误删好条目）
-    let mut chosen: Vec<(String, String)> = ok_ips.into_iter().collect();
+    let mut chosen: Vec<(String, String)> = ok_info.keys().cloned().collect();
     let mut need: Vec<&str> = Vec::new();
     for dom in GH_DOMAINS {
         let n = chosen.iter().filter(|(_, h)| h == dom).count();
@@ -1005,7 +1016,7 @@ fn patch_github(apply: bool, undo: bool) {
         let mut all_tasks: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<(String, String)> = HashSet::new();
         for dom in &need {
-            for ip in candidate_ips(dom).into_iter().take(16) {
+            for ip in candidate_ips(dom).into_iter().take(20) {
                 let key = (ip.clone(), (*dom).to_string());
                 if seen.insert(key) {
                     all_tasks.push((ip, (*dom).to_string()));
@@ -1035,14 +1046,40 @@ fn patch_github(apply: bool, undo: bool) {
             });
             let have = chosen.iter().filter(|(_, h)| h == dom).count();
             let add = target_count(dom).saturating_sub(have);
-            for (_, _, ip) in good.into_iter().take(add) {
-                if !chosen.iter().any(|(x, y)| x == &ip && y == dom) {
-                    chosen.push((ip, (*dom).to_string()));
+            for (code, secs, ip) in good.into_iter().take(add) {
+                let key = (ip.clone(), (*dom).to_string());
+                ok_info.insert(key.clone(), (code, secs));
+                if !chosen.contains(&key) {
+                    chosen.push(key);
                 }
             }
         }
     }
-    // 按域名固定顺序输出，便于阅读
+    // 链路波动时实测通过数可能偏少：补足已核实的 GitHub 官方前端 IP 作为备选，
+    // 便于系统在前几条不通时自动切换（备选排在所有实测通过 IP 之后）
+    const GH_WELL_KNOWN: &[&str] = &[
+        "140.82.112.3", "140.82.113.3", "140.82.114.3", "140.82.116.3",
+        "20.27.177.113", "20.247.166.64", "20.6.7.17", "20.200.245.247",
+        "20.205.243.166", "20.205.243.168",
+    ];
+    const API_WELL_KNOWN: &[&str] = &[
+        "140.82.112.5", "140.82.113.5", "140.82.114.5", "20.27.177.116", "20.205.243.168",
+    ];
+    let mut fill_backup = |dom: &str, pool: &[&str], want: usize| {
+        for ip in pool {
+            if chosen.iter().filter(|(_, h)| h == dom).count() >= want {
+                break;
+            }
+            let key = ((*ip).to_string(), dom.to_string());
+            if !chosen.contains(&key) {
+                chosen.push(key);
+            }
+        }
+    };
+    fill_backup("github.com", GH_WELL_KNOWN, 10);
+    fill_backup("api.github.com", API_WELL_KNOWN, 4);
+
+    // 按域名固定顺序输出；同域名内按实测耗时升序（200 优先），把最快的 IP 放首位便于优先连接
     let mut ordered: Vec<(String, String)> = Vec::new();
     for dom in GH_DOMAINS {
         let mut group: Vec<(String, String)> = chosen
@@ -1050,7 +1087,11 @@ fn patch_github(apply: bool, undo: bool) {
             .filter(|(_, h)| h == dom)
             .cloned()
             .collect();
-        group.sort();
+        group.sort_by(|a, b| {
+            let ka = ok_info.get(a).map(|&(c, s)| (if c == 200 { 0 } else { 1 }, s)).unwrap_or((2, 999.0));
+            let kb = ok_info.get(b).map(|&(c, s)| (if c == 200 { 0 } else { 1 }, s)).unwrap_or((2, 999.0));
+            ka.0.cmp(&kb.0).then_with(|| ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
         ordered.append(&mut group);
     }
     let chosen = ordered;
